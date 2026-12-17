@@ -127,6 +127,5 @@ export async function runCommand(argv) {
   finishSession(session, { exitCode, killedByBudget: session.killedByBudget });
   const receiptPath = writeReceipt(session, baseDir);
   process.stderr.write(formatTable(session, path.relative(cwd, receiptPath)) + "\n");
-  if (warned) return exitCode || 1;
   return exitCode;
 }

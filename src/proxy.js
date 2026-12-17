@@ -12,6 +12,10 @@ const FORBIDDEN_PORTS = new Set([4199, 20128]);
 
 export function startProxy({ onRecord } = {}) {
   return new Promise((resolve, reject) => {
+    if (process.env.COSTSLIP_FORCE_PROXY_FAIL === "1") {
+      reject(new Error("forced proxy failure (COSTSLIP_FORCE_PROXY_FAIL=1)"));
+      return;
+    }
     let seq = 0;
     const server = http.createServer((req, res) => {
       const started = Date.now();

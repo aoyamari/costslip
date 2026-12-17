@@ -48,7 +48,7 @@ function makeFakeClaude(dir, { requests = 1, sleepMs = 0 } = {}) {
   const script = `const fs = require("node:fs");
 const args = process.argv.slice(2);
 const si = args.indexOf("--settings");
-if (si < 0) { console.error("no --settings passed"); process.exit(9); }
+if (si < 0) { if (process.env.STUB_DIRECT_OK === "1") { console.log("direct claude ok"); process.exit(0); } console.error("no --settings passed"); process.exit(9); }
 const s = JSON.parse(fs.readFileSync(args[si + 1], "utf8"));
 const base = s.env.ANTHROPIC_BASE_URL;
 (async () => {
@@ -127,4 +127,51 @@ test("run fails cleanly on missing -- command", async () => {
   const r = await runCli(["run", "--budget", "1"]);
   assert.equal(r.status, 2);
   assert.match(r.stderr, /missing `--`/);
+});
+
+test("fail-open: proxy listen failure runs command directly with warning, no metering", async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "costslip-failopen-"));
+  const bin = path.join(work, "bin"); fs.mkdirSync(bin);
+  makeFakeClaude(bin, { requests: 1 });
+  const r = await runCli(["run", "--", "claude", "-p", "hi"], {
+    cwd: work,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COSTSLIP_FORCE_PROXY_FAIL: "1", STUB_DIRECT_OK: "1" },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /direct claude ok/);
+  assert.match(r.stderr, /proxy failed to start/);
+  assert.match(r.stderr, /running command directly without metering/);
+  const dir = path.join(work, ".costslip", "sessions");
+  const rec = JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), "utf8"));
+  assert.equal(rec.requests.length, 0);
+  assert.equal(rec.totals.serverCost, 0);
+  assert.equal(rec.proxy, null);
+});
+
+test("run forwards SIGTERM to child, waits for exit, and still writes receipt", async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "costslip-sig-"));
+  const bin = path.join(work, "bin"); fs.mkdirSync(bin);
+  // child that traps SIGTERM and exits 0 after writing marker
+  fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh
+trap 'echo caught > child-sig.txt; exit 0' TERM INT
+echo ready > child-ready.txt
+while true; do sleep 0.1; done
+`, { mode: 0o755 });
+  const child = spawn(cli, ["run", "--", "claude", "-p", "x"], {
+    cwd: work, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COSTLIP_TEST: "1" },
+  });
+  let stderr = "";
+  child.stderr.on("data", (d) => (stderr += d));
+  const start = Date.now();
+  while (!fs.existsSync(path.join(work, "child-ready.txt")) && Date.now() - start < 5000) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(fs.existsSync(path.join(work, "child-ready.txt")), "child should start");
+  child.kill("SIGTERM");
+  const status = await new Promise((resolve) => child.on("close", (c) => resolve(c)));
+  assert.equal(status, 0);
+  assert.ok(fs.existsSync(path.join(work, "child-sig.txt")), "child should receive forwarded signal");
+  const dir = path.join(work, ".costslip", "sessions");
+  assert.equal(fs.readdirSync(dir).length, 1, "receipt written after signal");
+  assert.match(stderr, /costslip session/);
+  assert.ok(!fs.existsSync(path.join(work, ".costslip", "active.json")));
 });
