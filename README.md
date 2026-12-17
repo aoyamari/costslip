@@ -116,7 +116,7 @@ Total cost for 20 requests: $0.000765. The proxy difference is within network no
 
 - **Server-reported, not independently verified**: costs come from the `cost` field the Fireworks API returns in `message_delta`. Costslip does not estimate costs and reports `no server cost` when the server omits it. The receipt is a local file; the git trailers are **self-attested** by your own hooks and can be edited by anyone with commit access.
 - **Budget overshoot up to 1 request**: cost is known only after a request finishes, so `--budget` stops the child after the request that crosses the limit. Overshoot is at most the cost of that one in-flight request (E5: $0.00408971 over).
-- **One active session per repo**: `.costslip/active.json` holds a single session; concurrent `costslip run` sessions in the same repo overwrite each other's marker.
+- **One active session per repo**: `.costslip/active.json` holds a single session; `costslip run` refuses to start when another live session marker exists (pass `--force` to override).
 - **Reasoning tokens are not separated**: usage is recorded as the server reports it (input/output/cache); there is no breakdown of reasoning vs visible output tokens.
 - **Safety checks are not visible**: the proxy only sees HTTP traffic to the inference API. It cannot see Claude Code's local permission prompts, tool-use approvals, or policy decisions.
 - `--summary` adds one extra paid `auto` request per session and summarizes only receipt metadata (no prompts or code content).
@@ -140,16 +140,31 @@ Costslip targets Nexus Auto; our tests ran with open-only active (providers: `fi
 - **git-ai** ([link](https://github.com/git-ai-project/git-ai)) — open-source Git extension that tracks AI-generated code, linking each AI-written line to the agent, model, and prompts in Git Notes and preserving it through rebase/squash/cherry-pick.
 - **Agent Trace** ([link](https://agent-trace.dev)) — open, vendor-neutral specification (v0.1.0 RFC, maintained by Cursor with partners) for a JSON Trace Record format attributing AI-generated code at file/line granularity with model IDs, hashes, and VCS revision info.
 
+## Hackathon
+
+- **Builder**: aoyamari
+- **Track**: Indie
+- **Coding agent**: Claude Code via Fireworks Nexus
+- **Model option**: auto
+
 ## Built with Nexus
 
-This repository was developed and dogfooded through `costslip run` via Fireworks Nexus Auto. `costslip log` for this repo (captured 2026-12-17, before this README commit):
+This repository was built and dogfooded through `costslip run` via Fireworks Nexus Auto. Cost metering of dogfood sessions (receipts + git trailers) started on Day 3 (17 Dec 2026), so the earlier Day 2 commits have no `Costslip-*` trailers and appear as untagged below. Latest `costslip log` output for this repo (regenerated before this commit):
 
 ```
 branch: HEAD
 commit | date (UTC) | cost (USD) | req | model | session | subject
+c08c878 | 2026-12-17 15:16:26 | $0.00815963 | 2 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3b step 4: linked issues with exact meanings, soften 403/tagline, add clean-install numbers
+6d9c066 | 2026-12-17 15:16:18 | $0.06549939 | 24 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3b step 3: verified prior art with links and accurate descriptions
+370a460 | 2026-12-17 15:15:18 | $0.03494389 | 2 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3b step 2: MIT LICENSE and package.json files allowlist
+6698994 | 2026-12-17 15:15:10 | $0.03902542 | 5 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3b step 1: refuse concurrent run on live session marker unless --force
+764e0a5 | 2026-12-17 14:50:11 | $0.03660086 | 3 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3 report
+8f45290 | 2026-12-17 14:49:59 | $0.00918427 | 4 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3 step 6: E4 dogfood trailer coverage and total log
+2833e6d | 2026-12-17 14:49:47 | $0.01618867 | 6 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3 step 5: clean install from npm pack (doctor + one turn)
+3ab91ec | 2026-12-17 14:49:25 | $0.01167661 | 3 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3 step 4: README (problem, install, quickstart, measurements, limitations, prior art)
 98c08b5 | 2026-12-17 14:49:03 | $0.04783112 | 12 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3 step 3: optional run --summary (model auto, cost in receipt, fail-open)
 d6f00de | 2026-12-17 14:48:25 | $0.02862614 | 11 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3 step 2: advance hook state in post-commit so aborted commits keep cost
-Total (tagged): 2 commit(s), $0.07645726, 23 request(s)
+Total (tagged): 10 commit(s), $0.29773600, 72 request(s)
 Untagged commits (no trailer, counted separately): 14
   72349a8 2026-12-17 Day 2 report
   5f9722f 2026-12-17 Day 2 step 6: E2/E3/E5 experiments, doctor 403 fast-fail + helper fallback, README
