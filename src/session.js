@@ -37,7 +37,7 @@ export function addRequest(session, rec) {
 }
 
 export function finishSession(session, { exitCode, killedByBudget } = {}) {
-  session.endedAt = new Date().toISOString();
+  if (!session.endedAt) session.endedAt = new Date().toISOString();
   if (exitCode !== undefined) session.exitCode = exitCode;
   if (killedByBudget !== undefined) session.killedByBudget = killedByBudget;
   if (session.budget != null && session.totals.serverCost > session.budget) {
@@ -78,6 +78,7 @@ export function formatTable(session, receiptPath) {
       ? `Budget $${session.budget}: EXCEEDED by $${t.excess.toFixed(8)} — claude stopped`
       : `Budget $${session.budget}: OK (remaining $${(session.budget - t.serverCost).toFixed(8)})`);
   }
+  if (session.summary?.text) lines.push(`Summary: ${session.summary.text}`);
   if (receiptPath) lines.push(`Receipt: ${receiptPath}`);
   return lines.join("\n");
 }

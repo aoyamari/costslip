@@ -5,24 +5,27 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { startProxy } from "./proxy.js";
 import { createSession, addRequest, finishSession, writeReceipt, formatTable } from "./session.js";
+import { summarizeSession } from "./summary.js";
 
 export function parseRunArgs(argv) {
   let budget = null;
+  let summary = false;
   const command = [];
   let i = 0;
   let sawDash = false;
   for (; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--") { sawDash = true; i++; break; }
+    if (a === "--summary") { summary = true; continue; }
     if (a === "--budget") { budget = Number(argv[++i]); continue; }
     if (a.startsWith("--budget=")) { budget = Number(a.slice("--budget=".length)); continue; }
-    throw new Error(`unknown option for run: ${a} (use: costslip run [--budget USD] -- <command...>)`);
+    throw new Error(`unknown option for run: ${a} (use: costslip run [--budget USD] [--summary] -- <command...>)`);
   }
   if (!sawDash) throw new Error("missing `--` before the command");
   command.push(...argv.slice(i));
   if (!command.length) throw new Error("missing command after `--`");
   if (budget !== null && (!Number.isFinite(budget) || budget < 0)) throw new Error("--budget must be a non-negative number");
-  return { budget, command };
+  return { budget, summary, command };
 }
 
 function spawnChild(command, extraArgs, opts = {}) {
@@ -69,7 +72,7 @@ function waitExit(child) {
 }
 
 export async function runCommand(argv) {
-  const { budget, command } = parseRunArgs(argv);
+  const { budget, summary, command } = parseRunArgs(argv);
   const cwd = process.cwd();
   const baseDir = resolveBaseDir(cwd);
   const session = createSession({ command, cwd, budget });
@@ -115,15 +118,32 @@ export async function runCommand(argv) {
   process.on("SIGTERM", onSignal);
   process.on("SIGHUP", onSignal);
   const { code, signal, spawnError } = await waitExit(child);
+  const exitedChild = child;
+  child = null; // no more budget kills after the child exited
   process.off("SIGINT", onSignal);
   process.off("SIGTERM", onSignal);
   process.off("SIGHUP", onSignal);
   removeActive(baseDir, session);
   if (spawnError) process.stderr.write(`costslip: failed to start ${command[0]}: ${spawnError.message}\n`);
+  if (summary) {
+    session.endedAt = new Date().toISOString();
+    if (proxy) {
+      const res = await summarizeSession({ port: proxy.port, session });
+      if (res.ok) {
+        session.summary = res.summary;
+        writeReceipt(session, baseDir);
+      } else {
+        process.stderr.write(`costslip: summary skipped (${res.error})\n`);
+      }
+    } else {
+      process.stderr.write("costslip: summary skipped (proxy unavailable)\n");
+    }
+  }
   if (proxy) await proxy.close();
   if (settingsFile) { try { fs.rmSync(path.dirname(settingsFile), { recursive: true, force: true }); } catch {} }
 
   const exitCode = code ?? (signal ? 128 + (os.constants.signals[signal] || 0) : 1);
+  void exitedChild;
   finishSession(session, { exitCode, killedByBudget: session.killedByBudget });
   const receiptPath = writeReceipt(session, baseDir);
   process.stderr.write(formatTable(session, path.relative(cwd, receiptPath)) + "\n");

@@ -22,20 +22,28 @@ function runCli(args, opts = {}) {
   });
 }
 
-function startFakeUpstream(costPerRequest) {
+function startFakeUpstream(costPerRequest, { failSummary = false } = {}) {
   return new Promise((resolve) => {
     let n = 0;
     const server = http.createServer((req, res) => {
       n++;
       if (req.method === "HEAD") { res.writeHead(404); res.end(); return; }
-      req.resume();
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
       req.on("end", () => {
+        const body = Buffer.concat(chunks).toString("utf8");
+        if (failSummary && /Write one short paragraph/.test(body)) {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { type: "api_error", message: "summary upstream down" } }));
+          return;
+        }
         res.writeHead(200, {
           "content-type": "text/event-stream",
           "x-firerouter-served-model": "fake-served-model",
           "x-firerouter-trace-id": `trace-${n}`,
         });
         res.write(`event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { model: "fake-served-model", usage: { input_tokens: 10, output_tokens: 1 } } })}\n\n`);
+        res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "Fake summary paragraph." } })}\n\n`);
         res.write(`event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", usage: { input_tokens: 10, output_tokens: 5, cost: costPerRequest, cost_details: { output: costPerRequest } }, delta: { stop_reason: "end_turn" } })}\n\n`);
         res.end("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
       });
@@ -174,4 +182,55 @@ while true; do sleep 0.1; done
   assert.equal(fs.readdirSync(dir).length, 1, "receipt written after signal");
   assert.match(stderr, /costslip session/);
   assert.ok(!fs.existsSync(path.join(work, ".costslip", "active.json")));
+});
+
+
+test("--summary is off by default; with --summary it stores a model-auto paragraph and its cost in the receipt", async () => {
+  const up = await startFakeUpstream(0.002);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "costslip-summary-"));
+  const bin = path.join(work, "bin"); fs.mkdirSync(bin);
+  makeFakeClaude(bin, { requests: 1 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, COSTSLIP_UPSTREAM_HOST: "127.0.0.1", COSTSLIP_UPSTREAM_PORT: String(up.port) };
+  // default off
+  const r0 = await runCli(["run", "--", "claude", "-p", "hi"], { cwd: work, env });
+  assert.equal(r0.status, 0, r0.stderr);
+  assert.ok(!/summary/i.test(r0.stderr));
+  let dir = path.join(work, ".costslip", "sessions");
+  let rec = JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), "utf8"));
+  assert.equal(rec.requests.length, 1);
+  assert.equal(rec.summary, undefined);
+  // with --summary
+  const r1 = await runCli(["run", "--summary", "--", "claude", "-p", "hi"], { cwd: work, env });
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.match(r1.stderr, /Summary: Fake summary paragraph\./);
+  dir = path.join(work, ".costslip", "sessions");
+  const files = fs.readdirSync(dir);
+  assert.equal(files.length, 2);
+  const newest = files.map((f) => path.join(dir, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+  rec = JSON.parse(fs.readFileSync(newest, "utf8"));
+  assert.equal(rec.summary.text, "Fake summary paragraph.");
+  assert.equal(rec.summary.model, "auto");
+  assert.equal(rec.requests.length, 2, "summary request is recorded in the receipt");
+  assert.equal(rec.totals.serverCost, 0.004);
+  assert.equal(rec.exitCode, 0);
+  up.server.close();
+});
+
+test("--summary fails open when the summary request fails", async () => {
+  const up = await startFakeUpstream(0.002, { failSummary: true });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "costslip-sumfail-"));
+  const bin = path.join(work, "bin"); fs.mkdirSync(bin);
+  makeFakeClaude(bin, { requests: 1 });
+  const r = await runCli(["run", "--summary", "--", "claude", "-p", "hi"], {
+    cwd: work,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COSTSLIP_UPSTREAM_HOST: "127.0.0.1", COSTSLIP_UPSTREAM_PORT: String(up.port) },
+  });
+  up.server.close();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /summary skipped/);
+  const dir = path.join(work, ".costslip", "sessions");
+  const rec = JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), "utf8"));
+  assert.equal(rec.summary, undefined);
+  assert.equal(rec.requests.length, 2);
+  assert.equal(rec.exitCode, 0);
 });
