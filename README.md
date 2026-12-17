@@ -2,29 +2,165 @@
 
 Passive receipt printer for Claude Code through Fireworks Nexus Auto (open-only). Node ESM, zero dependencies.
 
+## The problem
+
+When Claude Code runs through Nexus Auto, its own `total_cost_usd` is not the Fireworks server bill: in our 10-task test it reported **$1.3953** while the server-reported cost of the same 53 requests was **$0.115151** — about **12x** higher. Meanwhile `nexus claude usage` shows `cost: null` for the served model, so there is no per-request or per-trace breakdown. On top of that, setup can look healthy while Claude Code fails: `nexus claude status` reports "Connection: on" even when the key helper is missing and every turn fails with "Not logged in"; a UTF-8 BOM in `settings.json` is rejected as invalid JSON; a pinned model returns 403 under open-only. These failure modes are tracked upstream in issues **#41**, **#56**, and **#73**.
+
+Costslip sits between Claude Code and `api.fireworks.ai` as a passive local proxy, records the **server-reported** cost per request (served model, trace id, tokens, `cost`/`cost_details`), prints a receipt, and can stamp each git commit with the server cost spent since the previous commit.
+
+## Install
+
+Requires Node.js >= 20 and a working Nexus Auto setup (`nexus auto --providers fireworks`, `NEXUS_CLAUDE_KEY_HELPER=always nexus claude on`).
+
 ```bash
-costslip run [--budget USD] -- claude -p "..." --output-format json
-costslip doctor [--fix] [--json]
-npm test   # node --test
+npm install -g .            # or: npm pack && npm install -g ./costslip-0.1.0.tgz
+costslip --help
 ```
 
-## How `run` works
+No runtime dependencies. To run from a checkout without installing, use `node bin/costslip`.
+
+## Quickstart
+
+```bash
+# 1. Verify setup + one real headless turn (metered through the proxy)
+costslip doctor          # add --fix to apply safe, undoable fixes; --restore to undo
+
+# 2. Run Claude Code through the proxy
+costslip run --budget 0.50 -- claude -p "Reply with exactly: pong" --output-format json
+costslip run --summary -- claude          # optional: 1-paragraph session summary from the receipt
+
+# 3. Tag commits with cost (chains existing hooks; re-run after upgrading)
+costslip hook install
+
+# 4. Read the per-commit cost table
+costslip log [--branch X] [--json]
+```
+
+### How `run` works
+
 - Starts a passive proxy on `127.0.0.1:<random port>` that forwards to `api.fireworks.ai`, streaming SSE straight through while tapping events incrementally (no full-stream buffering).
 - Redirects Claude Code per process via `--settings <temp file>` containing only `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>/inference`; never touches the global `~/.claude/settings.json`.
 - Records per request: time (UTC), HTTP status, `x-firerouter-served-model`, `x-firerouter-trace-id`, token usage, server `cost`/`cost_details` from `message_delta`. If the server sends no cost, the receipt says `no server cost` — it is never estimated.
 - Fail-open: if the proxy cannot start, prints a warning and runs the command directly without metering.
 - `--budget USD`: stops the child (SIGTERM, then SIGKILL) as soon as summed server cost exceeds the budget and records the excess.
+- `--summary` (off by default): after the session, asks Nexus Auto (`model: "auto"`) for one paragraph summarizing the receipt; the request goes through the same proxy, so its cost is recorded in the receipt and totals. Any failure is fail-open — the run continues without a summary.
 - Auth headers are never logged or persisted; secret-looking values are redacted.
 - Receipts go to `.costslip/sessions/<session>.json`. **Gitignored**: receipts can contain argv/prompts, local paths, and trace ids. Session summary table is printed to stderr at exit.
 
-## `doctor`
-Static checks + one real headless turn through `auto`: settings.json validity/BOM (nexus-cli #73), key helper vs "Not logged in", open-only status, TTY, pinned-model 403, and the headless turn. `--fix` only applies safe, undoable fixes (backs up files to `$HOME/.costslip/backups/` and prints the undo command). Exit code is non-zero on failure.
+### `doctor`
 
-## Git trailers & `log`
-- `costslip hook install` installs `prepare-commit-msg` and `commit-msg` hooks in the current repo. Existing hooks are kept and chained (`<hook>.costslip-orig`); `costslip hook uninstall` removes ours and restores them.
+Static checks + one real headless turn through `auto`: settings.json validity/BOM (issue #73), key helper vs "Not logged in", open-only status, TTY, pinned-model 403, and the headless turn. `--fix` only applies safe, undoable fixes (backs up files to `$HOME/.costslip/backups/` and prints the undo command); `--restore` puts them back. Exit code is non-zero on failure. The headless turn goes through the proxy, so its cost lands in a receipt.
+
+### Git trailers & `log`
+
+- `costslip hook install` installs `prepare-commit-msg`, `commit-msg`, and `post-commit` hooks in the current repo. Existing hooks are kept and chained (`<hook>.costslip-orig`); `costslip hook uninstall` removes ours and restores them.
 - While a `costslip run` session is active in that repo (`.costslip/active.json`), each commit gets trailers: `Costslip-Session`, `Costslip-Cost` (server USD since the previous commit in this session), `Costslip-Model`, `Costslip-Requests`. No active session → no trailer, commit never fails. One active session per repo.
+- Session state advances only in `post-commit`: if a commit is aborted after the message hooks run (e.g. signing failure), the cost is not lost — the next successful commit carries it.
 - `costslip log [--branch X] [--json]` prints per-commit cost from trailers, totals per branch, and lists untagged commits separately.
 
-## Doctor restore
-- `costslip doctor --fix` records backups in `$HOME/.costslip/backups/` with a manifest; `costslip doctor --restore` puts them back.
-- The doctor headless turn goes through the passive proxy, so its cost is written to `.costslip/sessions/` like any other session.
+## Measurements
+
+All numbers below are from 17 Dec 2026, UTC, through Nexus Auto open-only (served model `deepseek-v4p1-flash-1214-ultrafast`). Raw notes: `notes/E1.md`, `notes/E2.md`, `notes/E3.md`, `notes/E5.md`.
+
+### E1 — real cost of 10 tasks
+
+10 real tasks across 3 repos, run with `costslip run --budget 0.40 -- claude -p ...`; all exit 0, produced edits/tests passed on re-run.
+
+| metric | value |
+|---|---|
+| requests | 53 |
+| server-reported cost (receipts) | **$0.115151** (~$0.0115/task) |
+| Claude Code `total_cost_usd` | **$1.3953** (~12x server) |
+| requests without server cost | 0 |
+| `nexus claude usage` cost | `cost: null` (tokens only, no per-request/trace breakdown) |
+
+### E2 — doctor on 4 broken setups
+
+Four broken HOME setups (BOM, missing key helper / "Not logged in", pinned model 403, missing/truncated settings.json):
+
+| metric | value |
+|---|---|
+| baseline `nexus claude status` catches | **2/4** (BOM and invalid JSON error; "Not logged in" and pinned model still show healthy/✓) |
+| doctor detects | **4/4** |
+| `--fix` repairs | **4/4** |
+| first headless turn succeeds after fix | **4/4** |
+| total turn cost | $0.008828 |
+
+### E3 — proxy overhead
+
+20 small streaming requests (`model: auto`, `max_tokens: 16`), alternating direct vs through the proxy (10 each):
+
+| path | n | TTFT p50 | TTFT p95 | status |
+|---|---|---|---|---|
+| direct | 10 | 888.3 ms | 2087.9 ms | 10/10 HTTP 200 |
+| via proxy | 10 | 853.7 ms | 1885.1 ms | 10/10 HTTP 200 |
+
+Total cost for 20 requests: $0.000765. The proxy difference is within network noise — **no measurable overhead**.
+
+### E5 — `--budget 0.05` fuse
+
+| metric | value |
+|---|---|
+| requests | 8 |
+| total server cost | **$0.05408971** |
+| budget | $0.05 → **EXCEEDED by $0.00408971** |
+| request that crossed the limit | #8 (cumulative before $0.04699573) |
+| requests after the limit | **0** |
+| child stopped | SIGTERM, exit 143, `killedByBudget: true` |
+
+## Honest limitations
+
+- **Server-reported, not independently verified**: costs come from the `cost` field the Fireworks API returns in `message_delta`. Costslip does not estimate costs and reports `no server cost` when the server omits it. The receipt is a local file; the git trailers are **self-attested** by your own hooks and can be edited by anyone with commit access.
+- **Budget overshoot up to 1 request**: cost is known only after a request finishes, so `--budget` stops the child after the request that crosses the limit. Overshoot is at most the cost of that one in-flight request (E5: $0.00408971 over).
+- **One active session per repo**: `.costslip/active.json` holds a single session; concurrent `costslip run` sessions in the same repo overwrite each other's marker.
+- **Reasoning tokens are not separated**: usage is recorded as the server reports it (input/output/cache); there is no breakdown of reasoning vs visible output tokens.
+- **Safety checks are not visible**: the proxy only sees HTTP traffic to the inference API. It cannot see Claude Code's local permission prompts, tool-use approvals, or policy decisions.
+- `--summary` adds one extra paid `auto` request per session and summarizes only receipt metadata (no prompts or code content).
+- Receipts are gitignored and local; they are not a billing system of record.
+
+## Model settings (Nexus Auto)
+
+Costslip targets Nexus Auto with open-only active (providers: `fireworks`). In `~/.claude/settings.json`:
+
+- `model` should be `auto` / `auto[1m]` — pinned models are rejected with 403 under open-only. `costslip doctor` checks this and `--fix` resets it to `auto[1m]`.
+- Auth should use `apiKeyHelper` (e.g. `nexus key export`), not a plaintext `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` in `env`.
+- `settings.json` must be valid JSON without a UTF-8 BOM.
+- `costslip run` overrides only `ANTHROPIC_BASE_URL` via a per-process temp `--settings` file; the global settings file is left untouched.
+- Setup recipe: `NEXUS_CLAUDE_KEY_HELPER=always nexus claude on` and `nexus auto --providers fireworks`.
+
+## Prior art
+
+- **ericjuta/omp-fireworks-nexus** — Fireworks/Nexus integration for Claude Code-style workflows.
+- **LiteLLM v1.115** — proxy/gateway with cost tracking and budget controls for LLM APIs.
+- **evidtrail** — evidence trail tooling for agent runs.
+- **git-ai** — attributing AI-assisted code changes in git history.
+- **Agent Trace** — tracing/observability for coding agents.
+
+Costslip differs by being a zero-dependency passive local tap on Claude Code's Anthropic-compatible traffic that records the Fireworks server's own cost field per request and attaches it to git commits via trailers.
+
+## Built with Nexus
+
+This repository was developed and dogfooded through `costslip run` via Fireworks Nexus Auto. `costslip log` for this repo (captured 2026-12-17, before this README commit):
+
+```
+branch: HEAD
+commit | date (UTC) | cost (USD) | req | model | session | subject
+98c08b5 | 2026-12-17 14:49:03 | $0.04783112 | 12 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3 step 3: optional run --summary (model auto, cost in receipt, fail-open)
+d6f00de | 2026-12-17 14:48:25 | $0.02862614 | 11 | deepseek-v4p1-flash-1214-ultrafast | 20261217T144720Z-60947b | Day 3 step 2: advance hook state in post-commit so aborted commits keep cost
+Total (tagged): 2 commit(s), $0.07645726, 23 request(s)
+Untagged commits (no trailer, counted separately): 14
+  72349a8 2026-12-17 Day 2 report
+  5f9722f 2026-12-17 Day 2 step 6: E2/E3/E5 experiments, doctor 403 fast-fail + helper fallback, README
+  94dd7df 2026-12-17 Fix doctor proxy deadlock (async spawn), add restore/receipt test
+  44dea8f 2026-12-17 Day 2 steps 4-5: proxied doctor turn, --restore, model-pin check, fail-open/hook/log tests
+  9d18263 2026-12-17 Revert accidental hook test commits (a.txt)
+  199d2ee 2026-12-17 Day 2 steps 2-3: git trailer hooks and costslip log
+  b5ebd85 2026-12-17 third commit
+  8bcfc22 2026-12-17 second commit
+  2bf9421 2026-12-17 first commit
+  69fc40e 2026-12-17 Day 2 step 1: dogfood script, signal/TTY-safe run, live receipt
+  4830e8d 2026-12-17 Step 4: E1 results and D1 report
+  7133893 2026-12-17 Steps 1-3: costslip run proxy, doctor, tests
+  4a8028f 2026-12-17 Step 0: open-only toggle test notes
+  ff574aa 2026-12-17 Init: title README, gitignore, setup notes
+```
