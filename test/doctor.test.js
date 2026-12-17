@@ -74,6 +74,7 @@ console.log(JSON.stringify({type:"result",is_error:false,result:"pong",duration_
 
 async function runDoctor(home, bin, port, args = []) {
   const r = await runCli(["doctor", "--json", ...args], {
+    cwd: home,
     env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, COSTSLIP_API_BASE: `http://127.0.0.1:${port}` },
   });
   return { status: r.status, out: r.stdout, err: r.stderr, json: (() => { try { return JSON.parse(r.stdout); } catch { return null; } })() };
@@ -169,6 +170,7 @@ test("doctor reports pinned-model 403 in headless turn output as failure", async
   const stub = await startPinStub(403);
   const { home, bin } = makeHome("turn403", { settings: goodSettings, nexusConfig: goodNexus });
   const r = await runCli(["doctor", "--json"], {
+    cwd: home,
     timeout: 30000,
     env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, COSTSLIP_API_BASE: `http://127.0.0.1:${stub.port}`, STUB_CLAUDE_MODE: "pin403" },
   });
@@ -178,4 +180,27 @@ test("doctor reports pinned-model 403 in headless turn output as failure", async
   const ht = j.checks.find((c) => c.id === "headless-turn");
   assert.equal(ht.status, "fail");
   assert.match(ht.detail, /403/);
+});
+
+test("doctor --fix records a receipt for the proxied headless turn and --restore undoes fixes", async () => {
+  const stub = await startPinStub(403);
+  const { home, bin } = makeHome("restore", { settings: goodSettings, nexusConfig: goodNexus, settingsBom: true });
+  const fixed = await runDoctor(home, bin, stub.port, ["--fix"]);
+  assert.equal(fixed.status, 0, fixed.out);
+  const ht = fixed.json.checks.find((c) => c.id === "headless-turn");
+  assert.equal(ht.status, "ok");
+  assert.ok(ht.receipt && fs.existsSync(path.join(home, ht.receipt)), "turn receipt exists in cwd/.costslip/sessions");
+  assert.equal(typeof ht.cost, "number");
+
+  // restore puts the BOM settings.json back exactly
+  const rest = await runCli(["doctor", "--restore", "--json"], { cwd: home, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(rest.status, 0, rest.stderr);
+  const rj = JSON.parse(rest.stdout);
+  assert.ok(rj.restored.length >= 1);
+  const raw = fs.readFileSync(path.join(home, ".claude", "settings.json"));
+  assert.deepEqual([...raw.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+  // second restore: nothing left
+  const rest2 = await runCli(["doctor", "--restore", "--json"], { cwd: home, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(JSON.parse(rest2.stdout).restored.length, 0);
+  stub.server.close();
 });

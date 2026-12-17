@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { redactText } from "./redact.js";
 import { startProxy } from "./proxy.js";
 import { createSession, addRequest, finishSession, writeReceipt } from "./session.js";
@@ -147,11 +147,24 @@ async function checkHeadlessTurn(home) {
     fs.writeFileSync(settingsFile, JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${proxy.port}/inference` } }), { mode: 0o600 });
     args.push("--settings", settingsFile);
   }
-  const r = spawnSync("claude", args, {
-    encoding: "utf8",
-    timeout: 90000,
-    cwd: os.tmpdir(),
-    env: { ...process.env, HOME: home, NEXUS_CLAUDE_KEY_HELPER: process.env.NEXUS_CLAUDE_KEY_HELPER || "always" },
+  // async spawn: the proxy runs in this same process and must keep serving the stream
+  const r = await new Promise((resolve) => {
+    let stdout = "", stderr = "";
+    const child = spawn("claude", args, {
+      cwd: os.tmpdir(),
+      env: { ...process.env, HOME: home, NEXUS_CLAUDE_KEY_HELPER: process.env.NEXUS_CLAUDE_KEY_HELPER || "always" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; try { child.kill("SIGKILL"); } catch {} }, 90000);
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", (e) => { clearTimeout(timer); resolve({ status: null, stdout, stderr, error: e }); });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      if (timedOut) resolve({ status, stdout, stderr, error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }) });
+      else resolve({ status, stdout, stderr });
+    });
   });
   if (proxy) await proxy.close();
   if (settingsFile) { try { fs.rmSync(path.dirname(settingsFile), { recursive: true, force: true }); } catch {} }
