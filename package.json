@@ -3,7 +3,21 @@
   "version": "0.1.0",
   "description": "Passive local proxy + receipt printer for Claude Code via Fireworks Nexus Auto",
   "type": "module",
-  "bin": { "costslip": "./bin/costslip" },
-  "engines": { "node": ">=20" },
-  "scripts": { "test": "node --test" }
+  "bin": {
+    "costslip": "./bin/costslip"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT",
+  "author": "aoyamari",
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ]
 }
