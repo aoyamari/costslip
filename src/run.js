@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { startProxy } from "./proxy.js";
 import { createSession, addRequest, finishSession, writeReceipt, formatTable } from "./session.js";
 
@@ -34,6 +34,33 @@ function spawnChild(command, extraArgs, opts = {}) {
   return child;
 }
 
+function resolveBaseDir(cwd) {
+  try {
+    const r = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 3000 });
+    if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
+  } catch {}
+  return cwd;
+}
+
+function writeActive(baseDir, session) {
+  const dir = path.join(baseDir, ".costslip");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "active.json"), JSON.stringify({
+    sessionId: session.sessionId,
+    receipt: `.costslip/sessions/${session.sessionId}.json`,
+    pid: process.pid,
+    startedAt: session.startedAt,
+  }) + "\n");
+}
+
+function removeActive(baseDir, session) {
+  try {
+    const p = path.join(baseDir, ".costslip", "active.json");
+    const j = JSON.parse(fs.readFileSync(p, "utf8"));
+    if (j.sessionId === session.sessionId) fs.rmSync(p, { force: true });
+  } catch {}
+}
+
 function waitExit(child) {
   return new Promise((resolve) => {
     child.on("exit", (code, signal) => resolve({ code, signal }));
@@ -43,7 +70,9 @@ function waitExit(child) {
 
 export async function runCommand(argv) {
   const { budget, command } = parseRunArgs(argv);
-  const session = createSession({ command, cwd: process.cwd(), budget });
+  const cwd = process.cwd();
+  const baseDir = resolveBaseDir(cwd);
+  const session = createSession({ command, cwd, budget });
   let proxy = null;
   let settingsFile = null;
   let warned = false;
@@ -51,6 +80,7 @@ export async function runCommand(argv) {
     proxy = await startProxy({
       onRecord: (rec) => {
         const totals = addRequest(session, rec);
+        try { writeReceipt(session, baseDir); } catch {}
         if (budget != null && totals.serverCost > budget && !session.killedByBudget && child && !child.killed) {
           session.killedByBudget = true;
           session.totals.exceeded = true;
@@ -66,6 +96,7 @@ export async function runCommand(argv) {
     process.stderr.write(`costslip: warning: proxy failed to start (${e.message}); running command directly without metering\n`);
   }
 
+  writeActive(baseDir, session);
   let child;
   if (proxy) {
     session.proxy = { host: "127.0.0.1", port: proxy.port };
@@ -79,15 +110,23 @@ export async function runCommand(argv) {
   } else {
     child = spawnChild(command, []);
   }
+  const onSignal = (sig) => { if (child && !child.killed) { try { child.kill(sig); } catch {} } };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  process.on("SIGHUP", onSignal);
   const { code, signal, spawnError } = await waitExit(child);
+  process.off("SIGINT", onSignal);
+  process.off("SIGTERM", onSignal);
+  process.off("SIGHUP", onSignal);
+  removeActive(baseDir, session);
   if (spawnError) process.stderr.write(`costslip: failed to start ${command[0]}: ${spawnError.message}\n`);
   if (proxy) await proxy.close();
   if (settingsFile) { try { fs.rmSync(path.dirname(settingsFile), { recursive: true, force: true }); } catch {} }
 
   const exitCode = code ?? (signal ? 128 + (os.constants.signals[signal] || 0) : 1);
   finishSession(session, { exitCode, killedByBudget: session.killedByBudget });
-  const receiptPath = writeReceipt(session, process.cwd());
-  process.stderr.write(formatTable(session, path.relative(process.cwd(), receiptPath)) + "\n");
+  const receiptPath = writeReceipt(session, baseDir);
+  process.stderr.write(formatTable(session, path.relative(cwd, receiptPath)) + "\n");
   if (warned) return exitCode || 1;
   return exitCode;
 }
