@@ -1,0 +1,130 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "..");
+const cli = path.join(root, "bin", "costslip");
+
+function runCli(args, opts = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(cli, args, { ...opts, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    let timer = opts.timeout ? setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, opts.timeout) : null;
+    child.on("close", (status) => { if (timer) clearTimeout(timer); resolve({ status, stdout, stderr }); });
+  });
+}
+
+function startFakeUpstream(costPerRequest) {
+  return new Promise((resolve) => {
+    let n = 0;
+    const server = http.createServer((req, res) => {
+      n++;
+      if (req.method === "HEAD") { res.writeHead(404); res.end(); return; }
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, {
+          "content-type": "text/event-stream",
+          "x-firerouter-served-model": "fake-served-model",
+          "x-firerouter-trace-id": `trace-${n}`,
+        });
+        res.write(`event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { model: "fake-served-model", usage: { input_tokens: 10, output_tokens: 1 } } })}\n\n`);
+        res.write(`event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", usage: { input_tokens: 10, output_tokens: 5, cost: costPerRequest, cost_details: { output: costPerRequest } }, delta: { stop_reason: "end_turn" } })}\n\n`);
+        res.end("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
+      });
+    });
+    server.listen(0, "127.0.0.1", () => resolve({ server, port: server.address().port, count: () => n }));
+  });
+}
+
+function makeFakeClaude(dir, { requests = 1, sleepMs = 0 } = {}) {
+  const script = `const fs = require("node:fs");
+const args = process.argv.slice(2);
+const si = args.indexOf("--settings");
+if (si < 0) { console.error("no --settings passed"); process.exit(9); }
+const s = JSON.parse(fs.readFileSync(args[si + 1], "utf8"));
+const base = s.env.ANTHROPIC_BASE_URL;
+(async () => {
+for (let i = 0; i < ${requests}; i++) {
+  const r = await fetch(base + "/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  await r.text();
+}
+if (${sleepMs}) await new Promise(r => setTimeout(r, ${sleepMs}));
+console.log("fake claude done");
+})();
+`;
+  const js = path.join(dir, "fake-claude.cjs");
+  fs.writeFileSync(js, script);
+  const p = path.join(dir, "claude");
+  fs.writeFileSync(p, "#!/bin/sh\nexec node \"" + js + "\" \"$@\"\n", { mode: 0o755 });
+  return p;
+}
+
+test("run records request, cost, served model, trace-id and writes receipt", async () => {
+  const up = await startFakeUpstream(0.002);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "costslip-run-"));
+  const bin = path.join(work, "bin"); fs.mkdirSync(bin);
+  makeFakeClaude(bin, { requests: 1 });
+  const r = await runCli(["run", "--budget", "1", "--", "claude", "-p", "hi"], {
+    cwd: work,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COSTSLIP_UPSTREAM_HOST: "127.0.0.1", COSTSLIP_UPSTREAM_PORT: String(up.port) },
+  });
+  up.server.close();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /fake claude done/);
+  assert.match(r.stderr, /deepseek|fake-served-model/);
+  assert.match(r.stderr, /fake-served-model/);
+  assert.match(r.stderr, /trace-1/);
+  assert.match(r.stderr, /\$0\.00200000/);
+  const dir = path.join(work, ".costslip", "sessions");
+  const files = fs.readdirSync(dir);
+  assert.equal(files.length, 1);
+  const rec = JSON.parse(fs.readFileSync(path.join(dir, files[0]), "utf8"));
+  assert.equal(rec.requests.length, 1);
+  assert.equal(rec.requests[0].servedModel, "fake-served-model");
+  assert.equal(rec.requests[0].traceId, "trace-1");
+  assert.equal(rec.requests[0].costSource, "server");
+  assert.equal(rec.requests[0].cost, 0.002);
+  assert.equal(rec.totals.serverCost, 0.002);
+  assert.equal(rec.totals.exceeded, false);
+  assert.equal(rec.exitCode, 0);
+  // settings temp file cleaned up
+  assert.ok(!r.stderr.includes("settings-"));
+});
+
+test("--budget stops claude when total server cost exceeds limit and records excess", async () => {
+  const up = await startFakeUpstream(0.002);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "costslip-run-"));
+  const bin = path.join(work, "bin"); fs.mkdirSync(bin);
+  makeFakeClaude(bin, { requests: 1, sleepMs: 30000 });
+  const t0 = Date.now();
+  const r = await runCli(["run", "--budget", "0.001", "--", "claude", "-p", "hi"], {
+    cwd: work,
+    timeout: 15000,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COSTSLIP_UPSTREAM_HOST: "127.0.0.1", COSTSLIP_UPSTREAM_PORT: String(up.port) },
+  });
+  up.server.close();
+  assert.ok(Date.now() - t0 < 12000, "claude should be killed promptly");
+  assert.match(r.stderr, /budget \$0\.001 exceeded/i);
+  assert.match(r.stderr, /EXCEEDED by \$0\.00100000/);
+  const dir = path.join(work, ".costslip", "sessions");
+  const rec = JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), "utf8"));
+  assert.equal(rec.killedByBudget, true);
+  assert.equal(rec.totals.exceeded, true);
+  assert.equal(rec.totals.excess, 0.001);
+  assert.equal(rec.totals.serverCost, 0.002);
+  assert.notEqual(r.status, 0);
+});
+
+test("run fails cleanly on missing -- command", async () => {
+  const r = await runCli(["run", "--budget", "1"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /missing `--`/);
+});

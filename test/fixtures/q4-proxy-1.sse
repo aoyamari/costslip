@@ -1,0 +1,45 @@
+event: message_start
+data: {"type":"message_start","message":{"content":[],"id":"msg_11c4a6e0adac5389156bfcd9","model":"deepseek-v4p1-flash-1214-ultrafast","role":"assistant","stop_details":null,"stop_reason":null,"stop_sequence":null,"type":"message","usage":{"input_tokens":37,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":null,"service_tier":null,"inference_geo":null}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"thinking":"We","type":"thinking_delta"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"thinking":" need answer one","type":"thinking_delta"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"thinking":" word \"","type":"thinking_delta"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"thinking":"pong\". User","type":"thinking_delta"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"thinking":" asks say pong in one word. Just pong.","type":"thinking_delta"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"signature":"","type":"signature_delta"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"text":"P","type":"text_delta"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"text":"ong","type":"text_delta"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1}
+
+event: message_delta
+data: {"delta":{"stop_reason":"end_turn","stop_sequence":null,"stop_details":null},"type":"message_delta","usage":{"input_tokens":37,"output_tokens":26,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cost":5.2875e-05,"cost_details":{"uncached_input":1.3875e-05,"cache_read":0.0,"cache_write":0.0,"output":3.9e-05}}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
