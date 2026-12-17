@@ -6,7 +6,7 @@ import { logCommand } from "./log.js";
 const HELP = `costslip — passive receipt printer for Claude Code via Nexus Auto
 
 Usage:
-  costslip run [--budget USD] [--summary] -- <command...>   run e.g. claude through a local passive proxy
+  costslip run [--budget USD] [--summary] [--force] -- <command...>   run e.g. claude through a local passive proxy
   costslip doctor [--fix] [--restore] [--json]  verify setup + one real headless turn
   costslip hook install|uninstall               install/remove git trailer hooks (chains existing hooks)
   costslip log [--branch X] [--json]            per-commit cost table from git trailers

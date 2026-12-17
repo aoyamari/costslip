@@ -234,3 +234,37 @@ test("--summary fails open when the summary request fails", async () => {
   assert.equal(rec.requests.length, 2);
   assert.equal(rec.exitCode, 0);
 });
+
+test("run refuses when another live session marker exists, unless --force", async () => {
+  const up = await startFakeUpstream(0.002);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "costslip-lock-"));
+  const bin = path.join(work, "bin"); fs.mkdirSync(bin);
+  makeFakeClaude(bin, { requests: 1 });
+  fs.mkdirSync(path.join(work, ".costslip"), { recursive: true });
+  fs.writeFileSync(path.join(work, ".costslip", "active.json"), JSON.stringify({
+    sessionId: "other-live", receipt: ".costslip/sessions/other-live.json", pid: process.pid,
+  }));
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, COSTSLIP_UPSTREAM_HOST: "127.0.0.1", COSTSLIP_UPSTREAM_PORT: String(up.port) };
+  const r1 = await runCli(["run", "--", "claude", "-p", "hi"], { cwd: work, env });
+  assert.equal(r1.status, 2);
+  assert.match(r1.stderr, /already active in this repo \(session other-live, pid \d+\)/);
+  assert.match(r1.stderr, /--force/);
+  assert.ok(!fs.existsSync(path.join(work, ".costslip", "sessions")), "no session started");
+  // marker still untouched
+  assert.equal(JSON.parse(fs.readFileSync(path.join(work, ".costslip", "active.json"), "utf8")).sessionId, "other-live");
+
+  // --force overrides and runs normally
+  const r2 = await runCli(["run", "--force", "--", "claude", "-p", "hi"], { cwd: work, env });
+  assert.equal(r2.status, 0, r2.stderr);
+  assert.match(r2.stderr, /--force: overriding active session other-live/);
+  assert.match(r2.stdout, /fake claude done/);
+  assert.ok(!fs.existsSync(path.join(work, ".costslip", "active.json")), "forced session cleans up its own marker");
+
+  // stale pid (dead process) is not a conflict
+  fs.writeFileSync(path.join(work, ".costslip", "active.json"), JSON.stringify({
+    sessionId: "stale", receipt: ".costslip/sessions/stale.json", pid: 999999,
+  }));
+  const r3 = await runCli(["run", "--", "claude", "-p", "hi"], { cwd: work, env });
+  assert.equal(r3.status, 0, r3.stderr);
+  up.server.close();
+});

@@ -10,6 +10,7 @@ import { summarizeSession } from "./summary.js";
 export function parseRunArgs(argv) {
   let budget = null;
   let summary = false;
+  let force = false;
   const command = [];
   let i = 0;
   let sawDash = false;
@@ -17,15 +18,16 @@ export function parseRunArgs(argv) {
     const a = argv[i];
     if (a === "--") { sawDash = true; i++; break; }
     if (a === "--summary") { summary = true; continue; }
+    if (a === "--force") { force = true; continue; }
     if (a === "--budget") { budget = Number(argv[++i]); continue; }
     if (a.startsWith("--budget=")) { budget = Number(a.slice("--budget=".length)); continue; }
-    throw new Error(`unknown option for run: ${a} (use: costslip run [--budget USD] [--summary] -- <command...>)`);
+    throw new Error(`unknown option for run: ${a} (use: costslip run [--budget USD] [--summary] [--force] -- <command...>)`);
   }
   if (!sawDash) throw new Error("missing `--` before the command");
   command.push(...argv.slice(i));
   if (!command.length) throw new Error("missing command after `--`");
   if (budget !== null && (!Number.isFinite(budget) || budget < 0)) throw new Error("--budget must be a non-negative number");
-  return { budget, summary, command };
+  return { budget, summary, force, command };
 }
 
 function spawnChild(command, extraArgs, opts = {}) {
@@ -43,6 +45,21 @@ function resolveBaseDir(cwd) {
     if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
   } catch {}
   return cwd;
+}
+
+export function liveSessionConflict(baseDir) {
+  const p = path.join(baseDir, ".costslip", "active.json");
+  if (!fs.existsSync(p)) return null;
+  let a;
+  try { a = JSON.parse(fs.readFileSync(p, "utf8")); } catch { return null; }
+  if (!a || !a.pid || a.pid === process.pid) return null;
+  try {
+    process.kill(a.pid, 0);
+  } catch (e) {
+    if (e.code === "ESRCH") return null; // stale marker from a dead process
+    if (e.code !== "EPERM") return null;
+  }
+  return { pid: a.pid, sessionId: a.sessionId || "unknown" };
 }
 
 function writeActive(baseDir, session) {
@@ -72,9 +89,20 @@ function waitExit(child) {
 }
 
 export async function runCommand(argv) {
-  const { budget, summary, command } = parseRunArgs(argv);
+  const { budget, summary, force, command } = parseRunArgs(argv);
   const cwd = process.cwd();
   const baseDir = resolveBaseDir(cwd);
+  const conflict = liveSessionConflict(baseDir);
+  if (conflict && !force) {
+    process.stderr.write(
+      `costslip: another costslip run is already active in this repo (session ${conflict.sessionId}, pid ${conflict.pid}); ` +
+      "refusing to start. Wait for it to finish or pass --force to override.\n"
+    );
+    return 2;
+  }
+  if (conflict && force) {
+    process.stderr.write(`costslip: --force: overriding active session ${conflict.sessionId} (pid ${conflict.pid})\n`);
+  }
   const session = createSession({ command, cwd, budget });
   let proxy = null;
   let settingsFile = null;
