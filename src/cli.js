@@ -1,11 +1,15 @@
 import { runCommand } from "./run.js";
 import { doctor } from "./doctor.js";
+import { hookCommand } from "./hook.js";
+import { logCommand } from "./log.js";
 
 const HELP = `costslip — passive receipt printer for Claude Code via Nexus Auto
 
 Usage:
   costslip run [--budget USD] -- <command...>   run e.g. claude through a local passive proxy
-  costslip doctor [--fix] [--json]              verify setup + one real headless turn
+  costslip doctor [--fix] [--restore] [--json]  verify setup + one real headless turn
+  costslip hook install|uninstall               install/remove git trailer hooks (chains existing hooks)
+  costslip log [--branch X] [--json]            per-commit cost table from git trailers
 `;
 
 export async function main(argv) {
@@ -17,6 +21,8 @@ export async function main(argv) {
     }
     if (cmd === "run") return await runCommand(argv.slice(1));
     if (cmd === "doctor") return await doctor(argv.slice(1));
+    if (cmd === "hook") return hookCommand(argv.slice(1));
+    if (cmd === "log") return logCommand(argv.slice(1));
     process.stderr.write(`costslip: unknown command "${cmd}"\n\n${HELP}`);
     return 2;
   } catch (e) {
