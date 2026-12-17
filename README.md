@@ -19,3 +19,12 @@ npm test   # node --test
 
 ## `doctor`
 Static checks + one real headless turn through `auto`: settings.json validity/BOM (nexus-cli #73), key helper vs "Not logged in", open-only status, TTY, pinned-model 403, and the headless turn. `--fix` only applies safe, undoable fixes (backs up files to `$HOME/.costslip/backups/` and prints the undo command). Exit code is non-zero on failure.
+
+## Git trailers & `log`
+- `costslip hook install` installs `prepare-commit-msg` and `commit-msg` hooks in the current repo. Existing hooks are kept and chained (`<hook>.costslip-orig`); `costslip hook uninstall` removes ours and restores them.
+- While a `costslip run` session is active in that repo (`.costslip/active.json`), each commit gets trailers: `Costslip-Session`, `Costslip-Cost` (server USD since the previous commit in this session), `Costslip-Model`, `Costslip-Requests`. No active session → no trailer, commit never fails. One active session per repo.
+- `costslip log [--branch X] [--json]` prints per-commit cost from trailers, totals per branch, and lists untagged commits separately.
+
+## Doctor restore
+- `costslip doctor --fix` records backups in `$HOME/.costslip/backups/` with a manifest; `costslip doctor --restore` puts them back.
+- The doctor headless turn goes through the passive proxy, so its cost is written to `.costslip/sessions/` like any other session.

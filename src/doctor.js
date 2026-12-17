@@ -134,9 +134,20 @@ async function checkHeadlessTurn(home) {
   const args = ["-p", "Reply with exactly: pong", "--output-format", "json"];
   let proxy = null;
   let settingsFile = null;
+  let saw403 = null;
+  let childRef = null;
   const session = createSession({ command: ["claude", ...args], cwd: process.cwd() });
   try {
-    proxy = await startProxy({ onRecord: (rec) => addRequest(session, rec) });
+    proxy = await startProxy({
+      onRecord: (rec) => {
+        addRequest(session, rec);
+        if (rec.status === 403 && !saw403) {
+          saw403 = rec;
+          // Claude Code retries 403 for a long time; stop early, the cause is clear.
+          try { childRef?.kill("SIGTERM"); } catch {}
+        }
+      },
+    });
   } catch (e) {
     process.stderr.write(`costslip doctor: warning: proxy failed to start (${e.message}); headless turn will not be metered\n`);
   }
@@ -157,6 +168,7 @@ async function checkHeadlessTurn(home) {
     });
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; try { child.kill("SIGKILL"); } catch {} }, 90000);
+    childRef = child;
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
     child.on("error", (e) => { clearTimeout(timer); resolve({ status: null, stdout, stderr, error: e }); });
@@ -183,13 +195,13 @@ async function checkHeadlessTurn(home) {
   if (/Not logged in/i.test(combined)) {
     return { id: "headless-turn", status: "fail", detail: "Claude Code says 'Not logged in · Please run /login' even though setup looks ✓ (no Claude login + no key helper, F-11)", fixable: true, fix: "auth-setup", ...meta };
   }
-  if (/\b403\b|FORBIDDEN/i.test(combined) && /model|plan/i.test(combined)) {
+  if (saw403 || (/\b403\b|FORBIDDEN/i.test(combined) && /model|plan/i.test(combined))) {
     const s = readSettings(home);
     const model = s.json?.model || s.json?.env?.ANTHROPIC_MODEL;
     const pinned = model && !/^auto/i.test(String(model));
     return {
       id: "headless-turn", status: "fail",
-      detail: `headless turn hit 403 (pinned model${pinned ? ` "${model}"` : ""}): ${redactText(combined.slice(0, 200))}`,
+      detail: `headless turn hit 403 (pinned model${pinned ? ` "${model}"` : ""}): ${saw403 ? "proxy saw HTTP 403 permission_error" : redactText(combined.slice(0, 200))}`,
       fixable: !!pinned, fix: pinned ? "model-pin" : undefined, ...meta,
     };
   }
@@ -235,9 +247,25 @@ function applyFix(home, fixId) {
     const r = runNexusClaudeOn(home);
     if (r.error) return { id: fixId, ok: false, detail: `nexus not runnable: ${redactText(r.error.message)}` };
     if (r.status !== 0) return { id: fixId, ok: false, detail: `nexus claude on failed (exit ${r.status}): ${redactText((r.stderr || r.stdout || "").slice(0, 200))}` };
+    // Fallback: if nexus still did not write an apiKeyHelper (e.g. it fell back to a plaintext
+    // header), add one that calls nexus's own stored-key export.
+    let helperNote = "";
+    try {
+      const sj = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (!sj.apiKeyHelper) {
+        const absNexus = spawnSync("/bin/sh", ["-c", "command -v nexus"], { encoding: "utf8", env: process.env }).stdout.trim();
+        if (absNexus) {
+          sj.apiKeyHelper = `${absNexus} key export --stored-only`;
+          fs.writeFileSync(p, JSON.stringify(sj, null, 2) + "\n");
+          helperNote = ` (added apiKeyHelper fallback: ${absNexus} key export --stored-only)`;
+        } else {
+          helperNote = " (apiKeyHelper still missing: nexus not in PATH)";
+        }
+      }
+    } catch {}
     return {
       id: fixId, ok: true,
-      detail: fixId === "settings-reset" ? "backed up and regenerated settings.json via `NEXUS_CLAUDE_KEY_HELPER=always nexus claude on`" : "ran `NEXUS_CLAUDE_KEY_HELPER=always nexus claude on`",
+      detail: (fixId === "settings-reset" ? "backed up and regenerated settings.json via `NEXUS_CLAUDE_KEY_HELPER=always nexus claude on`" : "ran `NEXUS_CLAUDE_KEY_HELPER=always nexus claude on`") + helperNote,
       backup: bak, original: p,
       undo: bak ? `cp "${bak}" "${p}"` : "re-run nexus claude on",
     };
