@@ -1,16 +1,16 @@
 # Costslip
 
-Passive receipt printer for Claude Code through Fireworks Nexus Auto (open-only). Node ESM, zero dependencies.
+Passive receipt printer for Claude Code through Fireworks Nexus Auto. Node ESM, zero dependencies.
 
 ## The problem
 
-When Claude Code runs through Nexus Auto, its own `total_cost_usd` is not the Fireworks server bill: in our 10-task test it reported **$1.3953** while the server-reported cost of the same 53 requests was **$0.115151** — about **12x** higher. Meanwhile `nexus claude usage` shows `cost: null` for the served model, so there is no per-request or per-trace breakdown. On top of that, setup can look healthy while Claude Code fails: `nexus claude status` reports "Connection: on" even when the key helper is missing and every turn fails with "Not logged in"; a UTF-8 BOM in `settings.json` is rejected as invalid JSON; a pinned model returns 403 under open-only. These failure modes are tracked upstream in issues **#41**, **#56**, and **#73**.
+When Claude Code runs through Nexus Auto, its own `total_cost_usd` is not the Fireworks server bill: in our 10-task test it reported **$1.3953** while the server-reported cost of the same 53 requests was **$0.115151** — about **12x** higher; in a clean install, one small turn reported **$0.0471868** against **$0.00440230** server cost (**~10.7x**). Meanwhile `nexus claude usage` shows `cost: null` for the served model, so there is no per-request or per-trace breakdown ([nexus-cli #41](https://github.com/fw-ai-external/nexus-cli/issues/41): usage pricing returns `n/a` when a model has no rate row). Pricing shown by the CLI can also be understated ([nexus-cli #56](https://github.com/fw-ai-external/nexus-cli/issues/56): Spot pricing displayed under standard model IDs, ~30% understated). On top of that, setup can look healthy while Claude Code fails: `nexus claude status` reports "Connection: on" even when the key helper is missing and every turn fails with "Not logged in"; a UTF-8 BOM in `settings.json` is rejected as invalid JSON ([nexus-cli #73](https://github.com/fw-ai-external/nexus-cli/issues/73)); and a pinned model returned 403 in our setup.
 
 Costslip sits between Claude Code and `api.fireworks.ai` as a passive local proxy, records the **server-reported** cost per request (served model, trace id, tokens, `cost`/`cost_details`), prints a receipt, and can stamp each git commit with the server cost spent since the previous commit.
 
 ## Install
 
-Requires Node.js >= 20 and a working Nexus Auto setup (`nexus auto --providers fireworks`, `NEXUS_CLAUDE_KEY_HELPER=always nexus claude on`).
+Requires Node.js >= 20 and a working Nexus Auto setup (e.g. `NEXUS_CLAUDE_KEY_HELPER=always nexus claude on`; our tests ran with open-only active via `nexus auto --providers fireworks`).
 
 ```bash
 npm install -g .            # or: npm pack && npm install -g ./costslip-0.1.0.tgz
@@ -49,7 +49,7 @@ costslip log [--branch X] [--json]
 
 ### `doctor`
 
-Static checks + one real headless turn through `auto`: settings.json validity/BOM (issue #73), key helper vs "Not logged in", open-only status, TTY, pinned-model 403, and the headless turn. `--fix` only applies safe, undoable fixes (backs up files to `$HOME/.costslip/backups/` and prints the undo command); `--restore` puts them back. Exit code is non-zero on failure. The headless turn goes through the proxy, so its cost lands in a receipt.
+Static checks + one real headless turn through `auto`: settings.json validity/BOM ([#73](https://github.com/fw-ai-external/nexus-cli/issues/73)), key helper vs "Not logged in", open-only status, TTY, pinned-model 403, and the headless turn. `--fix` only applies safe, undoable fixes (backs up files to `$HOME/.costslip/backups/` and prints the undo command); `--restore` puts them back. Exit code is non-zero on failure. The headless turn goes through the proxy, so its cost lands in a receipt.
 
 ### Git trailers & `log`
 
@@ -97,6 +97,10 @@ Four broken HOME setups (BOM, missing key helper / "Not logged in", pinned model
 
 Total cost for 20 requests: $0.000765. The proxy difference is within network noise — **no measurable overhead**.
 
+### Clean install
+
+`npm pack` installed into an empty folder (outside the repo), then `costslip doctor` (Result: OK; headless turn 1 request, $0.00455076) and `costslip run -- claude -p "Reply with exactly: pong"`: exit 0, reply `pong`, 1 request, server-reported cost **$0.00440230**, Claude Code `total_cost_usd` **$0.0471868** (**~10.7x**). Details: `notes/CLEAN-INSTALL.md`.
+
 ### E5 — `--budget 0.05` fuse
 
 | metric | value |
@@ -120,9 +124,9 @@ Total cost for 20 requests: $0.000765. The proxy difference is within network no
 
 ## Model settings (Nexus Auto)
 
-Costslip targets Nexus Auto with open-only active (providers: `fireworks`). In `~/.claude/settings.json`:
+Costslip targets Nexus Auto; our tests ran with open-only active (providers: `fireworks`). In `~/.claude/settings.json`:
 
-- `model` should be `auto` / `auto[1m]` — pinned models are rejected with 403 under open-only. `costslip doctor` checks this and `--fix` resets it to `auto[1m]`.
+- `model` should be `auto` / `auto[1m]` — a pinned model returned 403 in our setup. `costslip doctor` checks this and `--fix` resets it to `auto[1m]`.
 - Auth should use `apiKeyHelper` (e.g. `nexus key export`), not a plaintext `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` in `env`.
 - `settings.json` must be valid JSON without a UTF-8 BOM.
 - `costslip run` overrides only `ANTHROPIC_BASE_URL` via a per-process temp `--settings` file; the global settings file is left untouched.
