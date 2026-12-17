@@ -130,13 +130,11 @@ Costslip targets Nexus Auto with open-only active (providers: `fireworks`). In `
 
 ## Prior art
 
-- **ericjuta/omp-fireworks-nexus** — Fireworks/Nexus integration for Claude Code-style workflows.
-- **LiteLLM v1.115** — proxy/gateway with cost tracking and budget controls for LLM APIs.
-- **evidtrail** — evidence trail tooling for agent runs.
-- **git-ai** — attributing AI-assisted code changes in git history.
-- **Agent Trace** — tracing/observability for coding agents.
-
-Costslip differs by being a zero-dependency passive local tap on Claude Code's Anthropic-compatible traffic that records the Fireworks server's own cost field per request and attaches it to git commits via trailers.
+- **ericjuta/omp-fireworks-nexus** ([link](https://github.com/ericjuta/omp-fireworks-nexus)) — OMP provider for Nexus router aliases that already captures served model and cost (for OMP, not Claude Code); Costslip applies the same idea to Claude Code and adds receipts, budget fuse, doctor and per-commit trailers.
+- **LiteLLM v1.115.0-rc.1** ([link](https://github.com/BerriAI/litellm/releases/tag/v1.115.0-rc.1)) — BerriAI's LLM gateway/proxy and SDK across many providers, with spend tracking, spend budgets/alerts, and an Admin UI.
+- **evidtrail** ([link](https://github.com/ceccode/evidtrail)) — TypeScript CLI and GitHub Action that stamps commits with AI provenance trailers (`AI-Mode:`, `Assisted-by:`, optional `AI-Session:`) via a git hook and verifies them in CI.
+- **git-ai** ([link](https://github.com/git-ai-project/git-ai)) — open-source Git extension that tracks AI-generated code, linking each AI-written line to the agent, model, and prompts in Git Notes and preserving it through rebase/squash/cherry-pick.
+- **Agent Trace** ([link](https://agent-trace.dev)) — open, vendor-neutral specification (v0.1.0 RFC, maintained by Cursor with partners) for a JSON Trace Record format attributing AI-generated code at file/line granularity with model IDs, hashes, and VCS revision info.
 
 ## Built with Nexus
 
