@@ -104,3 +104,38 @@ test("hook install is idempotent and works with no pre-existing hooks", () => {
   assert.equal(sh([cli, "hook", "uninstall"], dir).status, 0);
   assert.ok(!fs.existsSync(path.join(dir, ".git", "hooks", "commit-msg")));
 });
+
+test("aborted commit after commit-msg does not advance state; cost is kept for the next commit", () => {
+  const dir = initRepo("hookabort");
+  assert.equal(sh([cli, "hook", "install"], dir).status, 0);
+  assert.ok(fs.existsSync(path.join(dir, ".git", "hooks", "post-commit")));
+  writeSession(dir, "s3", [
+    { index: 1, servedModel: "m1", costSource: "server", cost: 0.02 },
+    { index: 2, servedModel: "m1", costSource: "server", cost: 0.03 },
+  ]);
+  // commit-msg runs, then commit object write fails (signing fails): no post-commit
+  fs.writeFileSync(path.join(dir, "f.txt"), "aborted\n", { flag: "a" });
+  assert.equal(sh(["git", "add", "f.txt"], dir).status, 0);
+  const bad = sh(["git", "-c", "gpg.program=/bin/false", "commit", "-S", "-m", "aborted"], dir);
+  assert.notEqual(bad.status, 0);
+  assert.equal(sh(["git", "log", "--oneline"], dir).status !== 0, true); // no commit exists
+  const stateDir = path.join(dir, ".costslip", "hook-state");
+  const stateFile = path.join(stateDir, "s3.json");
+  assert.ok(!fs.existsSync(stateFile) || JSON.parse(fs.readFileSync(stateFile, "utf8")).lastIndex === 0);
+
+  // the real commit must still carry the full $0.05 and 2 requests
+  const ok = commit(dir, "real");
+  assert.equal(ok.status, 0, ok.stderr);
+  const body = sh(["git", "log", "-1", "--format=%B"], dir).stdout;
+  assert.match(body, /Costslip-Cost: 0\.05\b/);
+  assert.match(body, /Costslip-Requests: 2/);
+  // state advanced only now, and pending marker is cleared
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, "utf8")).lastIndex, 2);
+  assert.ok(!fs.existsSync(path.join(stateDir, "s3.pending.json")));
+
+  // next commit with no new requests costs $0, not the previous $0.05 again
+  assert.equal(commit(dir, "next").status, 0);
+  const body2 = sh(["git", "log", "-1", "--format=%B"], dir).stdout;
+  assert.match(body2, /Costslip-Cost: 0\b/);
+  assert.match(body2, /Costslip-Requests: 0/);
+});

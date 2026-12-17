@@ -4,7 +4,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const HOOK_NAMES = ["prepare-commit-msg", "commit-msg"];
+const HOOK_NAMES = ["prepare-commit-msg", "commit-msg", "post-commit"];
+const MSG_HOOKS = ["prepare-commit-msg", "commit-msg"];
 const MARKER = "costslip-managed-hook";
 const SELF = fileURLToPath(import.meta.url);
 
@@ -105,15 +106,36 @@ export function runHook(hookName, args) {
     const r = spawnSync(p, args, { stdio: "inherit" });
     if (r.status !== 0) process.exit(r.status ?? 1);
   }
-  // 2. trailer logic only for commit hooks
-  if (!HOOK_NAMES.includes(hookName)) return 0;
+  const stateDir = path.join(root, ".costslip", "hook-state");
+  // 2. post-commit: only advance session state once the commit actually exists
+  if (hookName === "post-commit") {
+    try {
+      const head = git(["log", "-1", "--format=%B"], root);
+      if (head.status !== 0) return 0;
+      const m = /^Costslip-Session:\s*(\S+)/m.exec(head.stdout);
+      if (!m) return 0;
+      const sid = m[1];
+      const pendingPath = path.join(stateDir, `${sid}.pending.json`);
+      if (!fs.existsSync(pendingPath)) return 0;
+      const pending = JSON.parse(fs.readFileSync(pendingPath, "utf8"));
+      const statePath = path.join(stateDir, `${sid}.json`);
+      let lastIndex = 0;
+      try { lastIndex = JSON.parse(fs.readFileSync(statePath, "utf8")).lastIndex || 0; } catch {}
+      const next = Math.max(lastIndex, pending.lastIndex || 0);
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(statePath, JSON.stringify({ sessionId: sid, lastIndex: next, updatedAt: new Date().toISOString() }) + "\n");
+      fs.rmSync(pendingPath, { force: true });
+    } catch {}
+    return 0; // never fail a commit
+  }
+  // 3. message hooks: append delta trailers; state advances only in post-commit
+  if (!MSG_HOOKS.includes(hookName)) return 0;
   const msgFile = args[0];
   if (!msgFile || !fs.existsSync(msgFile)) return 0;
   const active = activeSession(root);
   if (!active) return 0; // no active session: no trailer, never fail
   let msg = fs.readFileSync(msgFile, "utf8");
   if (/^Costslip-Session:/m.test(msg)) return 0; // already tagged (prepare + commit-msg both run)
-  const stateDir = path.join(root, ".costslip", "hook-state");
   const statePath = path.join(stateDir, `${active.sessionId}.json`);
   let lastIndex = 0;
   try { lastIndex = JSON.parse(fs.readFileSync(statePath, "utf8")).lastIndex || 0; } catch {}
@@ -133,7 +155,8 @@ export function runHook(hookName, args) {
   fs.writeFileSync(msgFile, msg);
   const maxIndex = reqs.reduce((m, r, i) => Math.max(m, r.index ?? i + 1), lastIndex);
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(statePath, JSON.stringify({ sessionId: active.sessionId, lastIndex: maxIndex, updatedAt: new Date().toISOString() }) + "\n");
+  fs.writeFileSync(path.join(stateDir, `${active.sessionId}.pending.json`),
+    JSON.stringify({ sessionId: active.sessionId, lastIndex: maxIndex, updatedAt: new Date().toISOString() }) + "\n");
   return 0;
 }
 
